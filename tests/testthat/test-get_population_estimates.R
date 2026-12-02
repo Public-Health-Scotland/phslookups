@@ -324,19 +324,14 @@ test_that("population estimates are returned properly for real files", {
     "tbl_df"
   )
   expect_s3_class(
-    get_iz_pop_est(version = "2001", min_year = 2014L, max_year = 2014L),
-    "tbl_df"
-  )
-  expect_s3_class(
     get_iz_pop_est(version = "2011", min_year = 2024L, max_year = 2024L),
-    "tbl_df"
-  )
-  expect_s3_class(
-    get_dz_pop_est(version = "2001", min_year = 2014L, max_year = 2014L),
     "tbl_df"
   )
   expect_s3_class(
     get_dz_pop_est(version = "2011", min_year = 2024L, max_year = 2024L),
     "tbl_df"
   )
+
+  expect_error(get_dz_pop_est(version = "2001"))
+  expect_error(get_iz_pop_est(version = "2001"))
 })
