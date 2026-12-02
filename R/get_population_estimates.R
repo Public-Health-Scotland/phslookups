@@ -292,7 +292,7 @@ get_pop_est <- function(
     # files for this geography before excluding files outside the request.
     file_years <- stringr::str_match(
       fs::path_file(pop_paths),
-      "_([0-9]{4})_([0-9]{4})\\.[^.]+$"
+      "_([0-9]{4})_([0-9]{4})[.][^.]+$"
     )
     file_min_year <- as.integer(file_years[, 2L])
     file_max_year <- as.integer(file_years[, 3L])
