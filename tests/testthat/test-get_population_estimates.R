@@ -79,7 +79,7 @@ test_that("all high-level output options work with mock data", {
     expect_s3_class(res, "tbl_df")
     expect_gt(nrow(res), 0L)
     pop_cols <- grep("^pop($|_)", names(res), value = TRUE)
-    expect_equal(sum(vapply(res[pop_cols], sum, numeric(1))), 868)
+    expect_identical(sum(vapply(res[pop_cols], sum, numeric(1))), 868)
   }
 })
 
@@ -111,7 +111,7 @@ test_that("all low-level output options work with split mock parquet files", {
     expect_s3_class(res, "tbl_df")
     expect_gt(nrow(res), 0L)
     pop_cols <- grep("^pop($|_)", names(res), value = TRUE)
-    expect_equal(sum(vapply(res[pop_cols], sum, numeric(1))), 121)
+    expect_identical(sum(vapply(res[pop_cols], sum, numeric(1))), 121)
   }
 })
 
@@ -182,7 +182,7 @@ test_that("read_file supports opt-in lazy Parquet reads", {
 
   expect_s3_class(eager, "tbl_df")
   expect_false(is.data.frame(lazy))
-  expect_equal(dplyr::collect(lazy), eager)
+  expect_identical(dplyr::collect(lazy), eager)
 })
 
 test_that("invalid version format errors", {
@@ -408,7 +408,7 @@ test_that("all output formats preserve real population totals by area and year",
 
     for (output in outputs) {
       result <- fetch(output)
-      expect_equal(area_totals(result, geo_cols), expected)
+      expect_identical(area_totals(result, geo_cols), expected)
     }
   }
 })
