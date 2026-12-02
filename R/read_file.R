@@ -8,12 +8,13 @@
 #'
 #' @param path The file path to be read
 #' @inheritParams arrow::read_parquet
-#' @param ... Addition arguments passed to the relevant function.
+#' @param lazy Return a lazy Arrow dataset for Parquet files (default: `FALSE`).
+#' @param ... Additional arguments passed to the relevant function.
 #'
-#' @return the data a [tibble][tibble::tibble-package]
+#' @return A tibble or, for Parquet files with `lazy = TRUE`, a lazy Arrow object.
 #' @noRd
 #' @keywords internal
-read_file <- function(path, col_select = NULL, as_data_frame = TRUE, ...) {
+read_file <- function(path, col_select = NULL, lazy = FALSE, ...) {
   valid_extensions <- c(
     "rds",
     "csv",
@@ -52,12 +53,11 @@ read_file <- function(path, col_select = NULL, as_data_frame = TRUE, ...) {
       lazy = .Platform[["OS.type"]] == "unix",
       ...
     ),
-    parquet = arrow::read_parquet(
-      file = path,
-      col_select = {{ col_select }},
-      as_data_frame = as_data_frame,
-      ...
-    )
+    parquet = if (lazy) {
+      arrow::open_dataset(path, format = "parquet", ...)
+    } else {
+      arrow::read_parquet(file = path, col_select = {{ col_select }}, ...)
+    }
   )
 
   # If col_select was supplied keep only those variables

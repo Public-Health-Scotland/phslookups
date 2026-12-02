@@ -15,7 +15,7 @@ setup_mock_pop_dir <- function() {
   )
   arrow::write_parquet(
     mock_hb,
-    fs::path(pop_dir, "HB2019_pop_est_1981_2021.parquet")
+    fs::path(pop_dir, "HB2019_pop_est_2020_2021.parquet")
   )
 
   # Mock low-level split files (IntZone) to test arrow::open_dataset
@@ -78,6 +78,8 @@ test_that("all high-level output options work with mock data", {
 
     expect_s3_class(res, "tbl_df")
     expect_gt(nrow(res), 0L)
+    pop_cols <- grep("^pop($|_)", names(res), value = TRUE)
+    expect_equal(sum(vapply(res[pop_cols], sum, numeric(1))), 868)
   }
 })
 
@@ -108,10 +110,12 @@ test_that("all low-level output options work with split mock parquet files", {
 
     expect_s3_class(res, "tbl_df")
     expect_gt(nrow(res), 0L)
+    pop_cols <- grep("^pop($|_)", names(res), value = TRUE)
+    expect_equal(sum(vapply(res[pop_cols], sum, numeric(1))), 121)
   }
 })
 
-test_that("high-level and low-level consistency on mock data", {
+test_that("high-level and low-level population totals consistency on mock data", {
   mock_dir <- setup_mock_pop_dir()
   testthat::local_mocked_bindings(
     get_lookups_dir = function() mock_dir,
@@ -161,6 +165,21 @@ test_that("year filtering works on mock data", {
 
   expect_setequal(hb_2020$year, 2020L)
   expect_setequal(iz_2021$year, 2021L)
+  expect_setequal(get_iz_pop_est(min_year = 2021L)$year, 2021L)
+  expect_setequal(get_iz_pop_est(max_year = 2020L)$year, 2020L)
+})
+
+test_that("read_file supports opt-in lazy Parquet reads", {
+  mock_dir <- setup_mock_pop_dir()
+  path <- fs::path(
+    mock_dir, "Populations", "Estimates", "HB2019_pop_est_2020_2021.parquet"
+  )
+  eager <- read_file(path, col_select = c("year", "pop"))
+  lazy <- read_file(path, col_select = c("year", "pop"), lazy = TRUE)
+
+  expect_s3_class(eager, "tbl_df")
+  expect_false(is.data.frame(lazy))
+  expect_equal(dplyr::collect(lazy), eager)
 })
 
 test_that("invalid version format errors", {
@@ -331,7 +350,62 @@ test_that("population estimates are returned properly for real files", {
     get_dz_pop_est(version = "2011", min_year = 2024L, max_year = 2024L),
     "tbl_df"
   )
+})
 
-  expect_error(get_dz_pop_est(version = "2001"))
-  expect_error(get_iz_pop_est(version = "2001"))
+test_that("2001 population geographies are not supported", {
+  testthat::local_mocked_bindings(
+    get_lookups_dir = function() tempdir(),
+    .package = "phslookups"
+  )
+
+  expect_error(
+    get_dz_pop_est(version = "2001"),
+    "Population files for DataZone_2001 are not readable"
+  )
+  expect_error(
+    get_iz_pop_est(version = "2001"),
+    "Population files for IntZone_2001 are not readable"
+  )
+})
+
+test_that("all output formats preserve real population totals by area and year", {
+  skip_if_not(have_access())
+
+  area_totals <- function(data, geo_cols) {
+    pop_cols <- grep("^pop($|_)", names(data), value = TRUE)
+    data |>
+      dplyr::mutate(pop = rowSums(dplyr::pick(dplyr::all_of(pop_cols)))) |>
+      dplyr::group_by(dplyr::across(dplyr::all_of(c("year", geo_cols)))) |>
+      dplyr::summarise(pop = sum(.data$pop), .groups = "drop") |>
+      dplyr::arrange(dplyr::across(dplyr::all_of(c("year", geo_cols))))
+  }
+
+  # These ranges straddle the current split files for the two DZ/IZ versions.
+  cases <- list(
+    list(fun = get_dz_pop_est, version = "2022", years = 2021:2022),
+    list(fun = get_iz_pop_est, version = "2011", years = 2010:2011),
+    list(fun = get_hb_pop_est, version = "2019", years = 2024L)
+  )
+  outputs <- c("age-and-sex", "age", "age-only", "sex", "sex-only", "total")
+
+  for (case in cases) {
+    fetch <- function(output) {
+      case$fun(
+        version = case$version,
+        min_year = min(case$years),
+        max_year = max(case$years),
+        output = output
+      )
+    }
+    long <- fetch("long")
+    expect_setequal(long$year, case$years)
+    geo_cols <- setdiff(names(long), c("year", "age", "sex", "sex_name", "pop"))
+    expected <- area_totals(long, geo_cols)
+    rm(long)
+
+    for (output in outputs) {
+      result <- fetch(output)
+      expect_equal(area_totals(result, geo_cols), expected)
+    }
+  }
 })

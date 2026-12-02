@@ -27,6 +27,8 @@
 #' a particular year or range of years.
 #'
 #' If both are supplied, `min_year` must not be greater than `max_year`.
+#' Restricting the years can substantially reduce memory use, especially for
+#' Data Zone and Intermediate Zone estimates.
 #'
 #' @section Output formats:
 #'
@@ -228,7 +230,9 @@ get_pop_est <- function(
   shared_file_re <- "_pop_est_[0-9]{4}_[0-9]{4}\\."
   file_name_re <- paste0(geog_level_re, shared_file_re)
 
-  if (level %in% c("DataZone", "IntZone")) {
+  low_level <- level %in% c("DataZone", "IntZone")
+
+  if (low_level) {
     # Resolve the latest geography version first, then gather all of its
     # year-range Parquet files.
     if (identical(version, "latest")) {
@@ -257,22 +261,20 @@ get_pop_est <- function(
       )
     }
 
-    low_level_paths <- fs::dir_ls(
+    pop_paths <- fs::dir_ls(
       path = pop_dir,
       type = "file",
       regexp = paste0(file_name_re, "parquet$"),
       recurse = FALSE
     )
 
-    if (length(low_level_paths) == 0L) {
+    if (length(pop_paths) == 0L) {
       cli::cli_abort(
         "There were no Parquet files for {.val {level}}
         version {.val {version}}.",
         call = call
       )
     }
-
-    pop_est <- arrow::open_dataset(low_level_paths, format = "parquet")
   } else {
     pop_path <- find_latest_file(
       directory = pop_dir,
@@ -281,24 +283,57 @@ get_pop_est <- function(
       quiet = TRUE
     )
 
-    pop_est <- if (fs::path_ext(pop_path) == "parquet") {
-      read_file(pop_path, as_data_frame = FALSE)
-    } else {
-      read_file(pop_path)
+    pop_paths <- pop_path
+  }
+
+  filter_years <- !is.null(min_year) || !is.null(max_year)
+  if (filter_years) {
+    # The filename ranges describe the available years. Validate against all
+    # files for this geography before excluding files outside the request.
+    file_years <- stringr::str_match(
+      fs::path_file(pop_paths),
+      "_([0-9]{4})_([0-9]{4})\\.[^.]+$"
+    )
+    file_min_year <- as.integer(file_years[, 2L])
+    file_max_year <- as.integer(file_years[, 3L])
+
+    validate_years(
+      min_year = min_year,
+      max_year = max_year,
+      min_year_available = min(file_min_year),
+      max_year_available = max(file_max_year),
+      call = call
+    )
+
+    min_year <- min_year %||% min(file_min_year)
+    max_year <- max_year %||% max(file_max_year)
+    overlaps <- file_max_year >= min_year & file_min_year <= max_year
+    # If the requested range falls in a gap, retain a dataset so filtering
+    # returns an empty result with the usual columns.
+    if (any(overlaps)) {
+      pop_paths <- pop_paths[overlaps]
     }
   }
 
-  # Use rename_with as it can work on Arrow data
-  # without forcing collection
-  pop_est <- pop_est |>
-    dplyr::rename_with(janitor::make_clean_names) |>
-    # Validate year inputs and filter
-    validate_years(min_year = min_year, max_year = max_year, call = call)
-
-  pop_est <- if (level %in% c("DataZone", "IntZone")) {
-    process_low_level_pop(data = pop_est, output = output, call = call)
+  pop_est <- if (low_level) {
+    arrow::open_dataset(pop_paths, format = "parquet")
   } else {
-    process_high_level_pop(data = pop_est, output = output, call = call)
+    read_file(pop_paths, lazy = TRUE)
+  }
+
+  pop_est <- dplyr::rename_with(pop_est, janitor::make_clean_names)
+  if (filter_years) {
+    pop_est <- dplyr::filter(
+      pop_est,
+      .data$year >= min_year,
+      .data$year <= max_year
+    )
+  }
+
+  pop_est <- if (low_level) {
+    process_low_level_pop(pop_est, output)
+  } else {
+    process_high_level_pop(pop_est, output)
   }
 
   if (identical(version, "latest")) {
@@ -325,10 +360,18 @@ get_pop_est <- function(
 # High-Level Processing (HB, CA, HSCP)
 #' Process long-format population data
 #' @noRd
-process_high_level_pop <- function(data, output, call = rlang::caller_call()) {
-  if (is_arrow_data(data)) {
-    data <- dplyr::collect(data)
+process_high_level_pop <- function(data, output) {
+  if (identical(output, "total")) {
+    id_cols <- setdiff(names(data), c("sex", "sex_name", "age", "pop"))
+    return(
+      data |>
+        dplyr::group_by(dplyr::across(dplyr::all_of(id_cols))) |>
+        dplyr::summarise(pop = sum(.data$pop), .groups = "drop") |>
+        dplyr::collect()
+    )
   }
+
+  data <- dplyr::collect(data)
 
   if (identical(output, "long")) {
     data
@@ -342,43 +385,79 @@ process_high_level_pop <- function(data, output, call = rlang::caller_call()) {
     pivot_pop_data(data, !dplyr::any_of("sex"), "sex_name")
   } else if (identical(output, "sex-only")) {
     pivot_pop_data(data, !dplyr::any_of(c("sex", "age")), "sex_name")
-  } else if (identical(output, "total")) {
-    id_cols <- setdiff(names(data), c("sex", "sex_name", "age", "pop"))
-    data |>
-      dplyr::group_by(dplyr::across(dplyr::all_of(id_cols))) |>
-      dplyr::summarise(pop = sum(.data$pop), .groups = "drop")
   }
 }
 
 # Low-Level Processing (DZ, IZ)
 #' Process wide-format population data
 #'
-#' Avoids expensive double-pivoting by staying in the native wide format
-#' whenever possible. Only pivots to long for output = "long".
+#' Stay in the native wide format where possible and use the precomputed
+#' population totals for outputs that do not require individual ages.
 #' @noRd
-process_low_level_pop <- function(data, output, call = rlang::caller_call()) {
-  all_cols <- names(data)
-  if (any(startsWith(all_cols, "datazone"))) {
-    geo_cols <- all_cols[(startsWith(all_cols, "datazone"))]
-  } else {
-    geo_cols <- all_cols[(startsWith(all_cols, "intzone"))]
-  }
-  age_cols <- all_cols[(startsWith(all_cols, "age"))]
+process_low_level_pop <- function(data, output) {
+  geo_cols <- grep("^datazone", names(data), value = TRUE)
 
-  # Select only relevant columns, drop total_pop
+  if (length(geo_cols) == 0L) {
+    geo_cols <- grep("^intzone", names(data), value = TRUE)
+  }
+
+  id_cols <- c("year", geo_cols)
+
+  if (identical(output, "total")) {
+    return(
+      data |>
+        dplyr::group_by(dplyr::across(dplyr::all_of(id_cols))) |>
+        dplyr::summarise(pop = sum(.data$total_pop), .groups = "drop") |>
+        dplyr::collect() |>
+        dplyr::mutate(pop = as.double(.data$pop))
+    )
+  }
+
+  if (identical(output, "sex-only")) {
+    return(
+      data |>
+        dplyr::select(
+          dplyr::all_of(id_cols),
+          sex_name = "sex",
+          pop = "total_pop"
+        ) |>
+        dplyr::collect() |>
+        dplyr::mutate(pop = as.double(.data$pop)) |>
+        pivot_pop_data(dplyr::everything(), "sex_name")
+    )
+  }
+
+  age_cols <- grep("^age", names(data), value = TRUE)
   data <- data |>
     dplyr::select(
-      "year",
-      dplyr::all_of(geo_cols),
+      dplyr::all_of(id_cols),
       sex_name = "sex",
       dplyr::all_of(age_cols)
     )
 
-  # output = "long": convert to long format
-  if (identical(output, "long")) {
-    if (is_arrow_data(data)) {
-      data <- dplyr::collect(data)
+  if (output %in% c("age", "age-only")) {
+    if (identical(output, "age-only")) {
+      data <- data |>
+        dplyr::group_by(dplyr::across(dplyr::all_of(id_cols))) |>
+        dplyr::summarise(
+          dplyr::across(dplyr::all_of(age_cols), sum),
+          .groups = "drop"
+        )
     }
+
+    return(
+      data |>
+        dplyr::rename_with(
+          \(col) paste0("pop_", clean_age_col_names(col)),
+          dplyr::all_of(age_cols)
+        ) |>
+        dplyr::collect()
+    )
+  }
+
+  data <- dplyr::collect(data)
+
+  if (identical(output, "long")) {
     tidyr::pivot_longer(
       data = data,
       cols = dplyr::all_of(age_cols),
@@ -387,63 +466,26 @@ process_low_level_pop <- function(data, output, call = rlang::caller_call()) {
       names_prefix = "age",
       names_transform = list(age = parse_age)
     )
-  } else if (identical(output, "age")) {
-    if (is_arrow_data(data)) {
-      data <- dplyr::collect(data)
-    }
-    # output = "age": already wide by age, just rename
-    dplyr::rename_with(
-      data,
-      \(col) paste0("pop_", clean_age_col_names(col)),
-      dplyr::all_of(age_cols)
-    )
-  } else if (identical(output, "age-only")) {
-    # output = "age-only": aggregate sexes, then rename
-    data |>
-      dplyr::group_by(dplyr::across(dplyr::all_of(c("year", geo_cols)))) |>
-      dplyr::summarise(
-        dplyr::across(dplyr::all_of(age_cols), sum),
-        .groups = "drop"
-      ) |>
-      dplyr::rename_with(
-        \(col) paste0("pop_", clean_age_col_names(col)),
-        dplyr::all_of(age_cols)
-      ) |>
-      dplyr::collect()
   } else if (identical(output, "age-and-sex")) {
-    if (is_arrow_data(data)) {
-      data <- dplyr::collect(data)
-    }
-    # output = "age-and-sex": spread sex across age columns
-
-    # Rename age cols to clean numeric form before pivot
     data <- dplyr::rename_with(
       data,
-      \(col) {
-        clean_age_col_names(col)
-      },
+      clean_age_col_names,
       dplyr::all_of(age_cols)
     )
-
-    new_age_cols <- clean_age_col_names(age_cols)
 
     tidyr::pivot_wider(
       data,
-      id_cols = c("year", dplyr::all_of(geo_cols)),
+      id_cols = dplyr::all_of(id_cols),
       names_from = "sex_name",
-      values_from = dplyr::all_of(new_age_cols),
+      values_from = dplyr::all_of(clean_age_col_names(age_cols)),
       names_glue = "pop_{sex_name}_{.value}",
       names_repair = janitor::make_clean_names
     )
   } else if (identical(output, "sex")) {
-    if (is_arrow_data(data)) {
-      data <- dplyr::collect(data)
-    }
-
     data |>
       tidyr::pivot_wider(
         names_from = "sex_name",
-        values_from = dplyr::starts_with("age"),
+        values_from = dplyr::all_of(age_cols),
         names_glue = "{.value}_pop_{tolower(sex_name)}"
       ) |>
       tidyr::pivot_longer(
@@ -452,60 +494,18 @@ process_low_level_pop <- function(data, output, call = rlang::caller_call()) {
         names_pattern = "^age(.*)_(pop_[mf])$",
         names_transform = list(age = parse_age)
       )
-  } else if (identical(output, "sex-only")) {
-    if (is_arrow_data(data)) {
-      data <- dplyr::collect(data)
-    }
-
-    # output = "sex-only": sum ages per sex, then spread
-    data |>
-      dplyr::mutate(pop = rowSums(dplyr::pick(dplyr::all_of(age_cols)))) |>
-      dplyr::select(-dplyr::all_of(age_cols)) |>
-      pivot_pop_data(dplyr::everything(), "sex_name")
-  } else if (identical(output, "total")) {
-    data |>
-      dplyr::group_by(dplyr::across(dplyr::all_of(c("year", geo_cols)))) |>
-      dplyr::summarise(
-        dplyr::across(dplyr::all_of(age_cols), sum),
-        .groups = "drop"
-      ) |>
-      dplyr::collect() |>
-      dplyr::mutate(pop = rowSums(dplyr::pick(dplyr::all_of(age_cols)))) |>
-      dplyr::select("year", dplyr::all_of(geo_cols), "pop")
   }
 }
 
-#' Validate and filter years, works faster with parquet
+#' Validate requested years against the filename ranges
 #' @noRd
 validate_years <- function(
-  data,
   min_year,
   max_year,
+  min_year_available,
+  max_year_available,
   call = rlang::caller_call()
 ) {
-  min_year_provided <- !is.null(min_year)
-  max_year_provided <- !is.null(max_year)
-
-  if (!min_year_provided && !max_year_provided) {
-    return(data)
-  }
-
-  if (is_arrow_data(data)) {
-    year_range <- data |>
-      dplyr::summarise(
-        min_year = min(.data$year),
-        max_year = max(.data$year)
-      ) |>
-      dplyr::collect()
-
-    min_year_available <- year_range$min_year[[1L]]
-    max_year_available <- year_range$max_year[[1L]]
-  } else {
-    years <- data$year
-    min_year_available <- min(years)
-    max_year_available <- max(years)
-  }
-
   available_years_msg <- paste(
     "Available years are {.val {min_year_available}}",
     "to {.val {max_year_available}}."
@@ -535,23 +535,19 @@ validate_years <- function(
       call = call
     )
   }
-
-  # Apply filter (stays lazy for Arrow; in-memory for data.frame)
-  dplyr::filter(data, .data$year >= lower, .data$year <= upper)
 }
 
 #' Clean raw age column names
 #' @noRd
-clean_age_col_names <- function(col_name) {
-  col_name_num_part <- gsub("^age", "", col_name)
-  gsub("90plus", "90", col_name_num_part, fixed = TRUE)
+clean_age_col_names <- function(x) {
+  x <- sub("^age", "", x)
+  sub("90plus", "90", x, fixed = TRUE)
 }
 
 #' Parse ages into an integer, dealing with 90plus
 #' @noRd
-parse_age <- function(age) {
-  age <- dplyr::if_else(age == "90plus", "90", age)
-  as.integer(age)
+parse_age <- function(x) {
+  as.integer(clean_age_col_names(x))
 }
 
 #' Pivot long data to wider format
@@ -566,8 +562,4 @@ pivot_pop_data <- function(data, id_cols, names_from) {
     names_prefix = "pop_",
     names_repair = janitor::make_clean_names
   )
-}
-
-is_arrow_data <- function(data) {
-  inherits(data, c("ArrowTabular", "arrow_dplyr_query"))
 }

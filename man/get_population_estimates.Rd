@@ -102,6 +102,8 @@ string. For example, use \code{"2019"} for HB2019.
 a particular year or range of years.
 
 If both are supplied, \code{min_year} must not be greater than \code{max_year}.
+Restricting the years can substantially reduce memory use, especially for
+Data Zone and Intermediate Zone estimates.
 }
 
 \section{Output formats}{
