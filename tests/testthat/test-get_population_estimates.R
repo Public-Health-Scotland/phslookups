@@ -172,7 +172,10 @@ test_that("year filtering works on mock data", {
 test_that("read_file supports opt-in lazy Parquet reads", {
   mock_dir <- setup_mock_pop_dir()
   path <- fs::path(
-    mock_dir, "Populations", "Estimates", "HB2019_pop_est_2020_2021.parquet"
+    mock_dir,
+    "Populations",
+    "Estimates",
+    "HB2019_pop_est_2020_2021.parquet"
   )
   eager <- read_file(path, col_select = c("year", "pop"))
   lazy <- read_file(path, col_select = c("year", "pop"), lazy = TRUE)
