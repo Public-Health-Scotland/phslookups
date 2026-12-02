@@ -247,12 +247,13 @@ get_pop_est <- function(
         version_match[, 2L],
         shared_file_re
       )
-    } else if (identical(level, "DataZone") && version <= "2001") {
+    } else if (version <= "2001") {
       cli::cli_abort(
         c(
-          x = "Population files for DataZone_{version} are not readable with {.pkg phslookups}.",
+          x = "Population files for {level}_{version} are not readable with {.pkg phslookups}.",
           i = "However, you may be able to fetch it directly from {.dir {pop_dir}}."
-        )
+        ),
+        call = call
       )
     }
 
