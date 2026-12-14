@@ -51,7 +51,7 @@
 #' The columns returned depend on the geography level requested, and the value
 #' of `output`.
 #'
-#' @name get_population_estimates
+#' @name get_xx_pop_est
 #'
 #' @examples
 #' # Health Board population estimates
@@ -71,7 +71,7 @@
 NULL
 
 
-#' @describeIn get_population_estimates Retrieve Health Board level population
+#' @describeIn get_xx_pop_est Retrieve Health Board level population
 #' estimates.
 #' @export
 get_hb_pop_est <- function(
@@ -90,7 +90,7 @@ get_hb_pop_est <- function(
   )
 }
 
-#' @describeIn get_population_estimates Retrieve Council Area level population
+#' @describeIn get_xx_pop_est Retrieve Council Area level population
 #' estimates.
 #' @export
 get_ca_pop_est <- function(
@@ -109,7 +109,7 @@ get_ca_pop_est <- function(
   )
 }
 
-#' @describeIn get_population_estimates Retrieve HSCP (Health and Social Care
+#' @describeIn get_xx_pop_est Retrieve HSCP (Health and Social Care
 #' Partnership) level population estimates.
 #' @export
 get_hscp_pop_est <- function(
@@ -128,7 +128,7 @@ get_hscp_pop_est <- function(
   )
 }
 
-#' @describeIn get_population_estimates Retrieve Intermediate Zone level
+#' @describeIn get_xx_pop_est Retrieve Intermediate Zone level
 #' population estimates.
 #' @export
 get_iz_pop_est <- function(
@@ -147,7 +147,7 @@ get_iz_pop_est <- function(
   )
 }
 
-#' @describeIn get_population_estimates Retrieve Data Zone level population
+#' @describeIn get_xx_pop_est Retrieve Data Zone level population
 #' estimates.
 #' @export
 get_dz_pop_est <- function(
